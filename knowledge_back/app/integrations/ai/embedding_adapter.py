@@ -128,11 +128,17 @@ def embed_contents(contents: list[dict[str, str]]) -> tuple[list[list[float]], s
         )
     if any(set(item) not in ({"text"}, {"image"}, {"video"}) for item in contents):
         raise EmbeddingError("多模态 Embedding 输入必须是 text、image 或 video")
-    return _request(
-        {"model": model, "input": {"contents": contents}, "parameters": _parameters()},
-        mode=mode,
-        expected_count=len(contents),
-    )
+    # DashScope qwen3-vl-embedding accepts at most 20 inputs per request.
+    vectors: list[list[float]] = []
+    for start in range(0, len(contents), 20):
+        batch = contents[start:start + 20]
+        batch_vectors, _ = _request(
+            {"model": model, "input": {"contents": batch}, "parameters": _parameters()},
+            mode=mode,
+            expected_count=len(batch),
+        )
+        vectors.extend(batch_vectors)
+    return vectors, model
 
 
 def embed_texts(texts: list[str]) -> tuple[list[list[float]], str]:
