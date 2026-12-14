@@ -25,6 +25,7 @@ const officeId = ref("");
 const officeDirty = ref(false);
 const officeReady = ref(false);
 const officeGeneration = ref(0);
+const resetting = ref(false);
 const legacyDraft = ref(false);
 const useOffice = computed(() => session.onlyoffice && format.value !== "md" && !legacyDraft.value);
 const markdown = ref("");
@@ -95,7 +96,7 @@ const hasContent = computed(() => {
   return excelLatest.value.sheets.some(sheet => Object.values(sheet.cells || {}).some(cell => (cell.value !== null && cell.value !== "") || !!cell.formula));
 });
 const dirty = computed(() => !saved.value && (!!title.value.trim() || hasContent.value));
-const canSave = computed(() => !!title.value.trim() && hasContent.value && !!selectedBase.value && !saving.value && !saved.value && (useOffice.value ? officeReady.value : contentLength.value <= 200000));
+const canSave = computed(() => !!title.value.trim() && hasContent.value && !!selectedBase.value && !saving.value && !resetting.value && !saved.value && (useOffice.value ? officeReady.value : contentLength.value <= 200000));
 const processing = computed(() => !!saved.value && ["UPLOADED", "PROCESSING", "EMBEDDING"].includes(saved.value.version.status) && saved.value.version.task?.status !== "FAILED");
 const indexFailed = computed(() => saved.value?.version.status === "FAILED" || saved.value?.version.task?.status === "FAILED");
 const documentLink = computed(() => session.pages.some(page => page.route_path === "/documents" && router.hasRoute(`page:${page.code}`)));
@@ -126,33 +127,45 @@ async function loadBases() {
   } catch (value) { if (!disposed) basesError.value = (value as Error).message; }
   finally { if (!disposed) basesLoading.value = false; }
 }
-async function clearOffice() {
+function openedDraft(id: string, actualFormat: "docx" | "xlsx") {
+  officeId.value = id;
+  if (format.value !== actualFormat) {
+    format.value = actualFormat;
+    ElMessage.warning(`已按原草稿恢复为 ${actualFormat === "docx" ? "Word" : "Excel"} 格式`);
+  }
+}
+async function resetContent(nextFormat = format.value) {
+  if (resetting.value || saving.value) return false;
   if (useOffice.value && !saved.value) {
+    resetting.value = true;
     try { await office.value?.cancel(); }
     catch (value) { error.value = (value as Error).message; return false; }
+    finally { resetting.value = false; }
   }
+  if (disposed) return false;
+  // Vue must see the new format in the same render that mounts the next editor.
+  format.value = nextFormat;
   officeReady.value = false;
   officeDirty.value = false;
   officeId.value = "";
   officeGeneration.value++;
   legacyDraft.value = false;
-  return true;
-}
-async function changeFormat(value: string | number | boolean | undefined) {
-  if (value !== "md" && value !== "docx" && value !== "xlsx" || value === format.value || saving.value || saved.value) return;
-  if (hasContent.value) {
-    try { await ElMessageBox.confirm("切换格式会清空当前正文，标题和知识库选择会保留。", "切换文档格式", { confirmButtonText: "切换格式", cancelButtonText: "继续编辑", type: "warning" }); }
-    catch { return; }
-  }
-  if (!await clearOffice()) return;
   markdown.value = "";
   wordContent.value = { type: "doc", content: [{ type: "paragraph" }] };
   wordText.value = "";
   excelWorkbook.value = emptyWorkbook();
   excelLatest.value = excelWorkbook.value;
   wordEditor.value?.reset(wordContent.value);
-  format.value = value;
   error.value = "";
+  return true;
+}
+async function changeFormat(value: string | number | boolean | undefined) {
+  if (value !== "md" && value !== "docx" && value !== "xlsx" || value === format.value || saving.value || resetting.value || saved.value) return;
+  if (hasContent.value) {
+    try { await ElMessageBox.confirm("切换格式会清空当前正文，标题和知识库选择会保留。", "切换文档格式", { confirmButtonText: "切换格式", cancelButtonText: "继续编辑", type: "warning" }); }
+    catch { return; }
+  }
+  await resetContent(value);
 }
 async function refreshStatus() {
   if (!saved.value || disposed || statusLoading.value) return;
@@ -228,19 +241,12 @@ async function newDocument() {
     try { await ElMessageBox.confirm("当前草稿尚未保存，确定清空并新建文档？", "新建文档", { type: "warning", confirmButtonText: "新建文档", cancelButtonText: "继续编辑" }); }
     catch { return; }
   }
-  if (!await clearOffice()) return;
+  if (!await resetContent()) return;
   window.clearTimeout(pollTimer);
   ++statusGeneration;
   statusLoading.value = false;
   saved.value = null;
   title.value = "";
-  markdown.value = "";
-  wordContent.value = { type: "doc", content: [{ type: "paragraph" }] };
-  wordText.value = "";
-  excelWorkbook.value = emptyWorkbook();
-  excelLatest.value = excelWorkbook.value;
-  wordEditor.value?.reset(wordContent.value);
-  error.value = "";
   statusError.value = "";
   attempt = null;
 }
@@ -264,7 +270,7 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(pollTimer); window.
       <el-button v-if="useOffice && !saved" :icon="FullScreen" :disabled="!officeReady" @click="office?.fullscreen()">全屏编辑</el-button>
       <el-button v-if="!useOffice && format === 'docx'" :icon="FullScreen" @click="wordEditor?.fullscreen()">全屏编辑</el-button>
       <el-button v-if="!useOffice && format === 'xlsx'" :icon="FullScreen" @click="excelEditor?.fullscreen()">全屏编辑</el-button>
-      <el-button :icon="Plus" :disabled="saving" @click="newDocument">新建文档</el-button>
+      <el-button :icon="Plus" :disabled="saving || resetting" @click="newDocument">新建文档</el-button>
     </div>
   </div>
   <el-alert v-if="draftError" :title="draftError" type="warning" :closable="false" class="phase-notice" />
@@ -286,7 +292,7 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(pollTimer); window.
             <el-option v-for="base in bases" :key="base.id" :value="base.id" :label="base.name" />
           </el-select>
         </el-form-item>
-        <el-form-item label="文档格式"><el-radio-group :model-value="format" :disabled="saving || !!saved" @change="changeFormat"><el-radio-button value="md">Markdown</el-radio-button><el-radio-button value="docx">Word</el-radio-button><el-radio-button value="xlsx">Excel 表格</el-radio-button></el-radio-group></el-form-item>
+        <el-form-item label="文档格式"><el-radio-group :model-value="format" :disabled="saving || resetting || !!saved" @change="changeFormat"><el-radio-button value="md">Markdown</el-radio-button><el-radio-button value="docx">Word</el-radio-button><el-radio-button value="xlsx">Excel 表格</el-radio-button></el-radio-group></el-form-item>
       </el-form>
       <el-alert v-if="basesError || (!basesLoading && !bases.length)" :title="basesError || '暂无可用知识库，请联系管理员创建并启用知识库。'" :type="basesError ? 'error' : 'info'" :closable="false"><el-button text @click="loadBases">重新加载</el-button></el-alert>
     </div>
@@ -294,7 +300,7 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(pollTimer); window.
       <section><div class="editor-caption">Markdown 正文</div><el-input v-model="markdown" class="markdown-input" type="textarea" aria-label="Markdown 文档正文" :rows="22" placeholder="# 文档标题&#10;&#10;开始编写你的内容…" :disabled="saving || !!saved" resize="vertical" /></section>
       <section class="authoring-preview"><div class="editor-caption">实时预览</div><MarkdownContent v-if="markdown.trim()" :content="markdown" /><el-empty v-else description="编写内容后，在这里预览排版" :image-size="80" /></section>
     </div>
-    <section v-else-if="useOffice" class="word-editor-section">
+    <section v-else-if="useOffice" class="word-editor-section" :inert="resetting">
       <OfficeDocument
         v-if="!saved"
         :key="officeGeneration"
@@ -304,7 +310,7 @@ onBeforeUnmount(() => { disposed = true; window.clearTimeout(pollTimer); window.
         :filename="(title || '未命名') + '.' + format"
         :editing="true"
         :busy="saving"
-        @opened="officeId = $event"
+        @opened="openedDraft"
         @ready="officeReady = $event"
         @changed="officeDirty = true"
         @published="loadPublished"

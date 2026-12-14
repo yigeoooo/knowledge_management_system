@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { DocumentEditor } from '@onlyoffice/document-editor-vue'
 import type { Config } from '@onlyoffice/doceditor-types'
-import { api } from '../lib/session'
+import { api, ApiError } from '../lib/session'
 
 const props = defineProps<{
   documentId?: string
@@ -13,7 +13,7 @@ const props = defineProps<{
   editing: boolean
   busy: boolean
 }>()
-const emit = defineEmits<{ changed: []; ready: [ready: boolean]; opened: [id: string]; published: [id: string] }>()
+const emit = defineEmits<{ changed: []; ready: [ready: boolean]; opened: [id: string, format: 'docx' | 'xlsx']; published: [id: string] }>()
 const config = shallowRef<Config>()
 const failure = ref('')
 const ready = ref(false)
@@ -45,25 +45,42 @@ function failed(message: string) {
   if (!ready.value) emit('ready', false)
 }
 
+async function openSession() {
+  const { draftFormat, draftId } = props
+  const url = draftFormat ? '/office/drafts' : `/documents/${props.documentId}/office`
+  function open(params: object) {
+    return api<{ config: Config; edit_id: string | null } | SaveResult>(url, {
+      method: 'POST', body: JSON.stringify(params), timeoutMs: 105000, signal: abort.signal,
+    })
+  }
+  if (!draftFormat) return open({ version_id: props.versionId, mode: props.editing ? 'edit' : 'view' })
+  try {
+    return await open({ format: draftFormat, edit_id: draftId })
+  } catch (error) {
+    // Older tabs could store the new selection alongside the previous format's draft.
+    if (!draftId || !(error instanceof ApiError) || error.code !== 40901 || abort.signal.aborted) throw error
+    const format = draftFormat === 'docx' ? 'xlsx' : 'docx'
+    return open({ format, edit_id: draftId }).catch(() => { throw error })
+  }
+}
+
 onMounted(async () => {
   try {
     slowLoad = window.setTimeout(() => { loadingText.value = '正在加载编辑器和字体，首次打开可能需要一些时间…' }, 15000)
-    const url = props.draftFormat ? '/office/drafts' : `/documents/${props.documentId}/office`
-    const params = props.draftFormat
-      ? { format: props.draftFormat, edit_id: props.draftId }
-      : { version_id: props.versionId, mode: props.editing ? 'edit' : 'view' }
-    const session = await api<{ config: Config; edit_id: string | null } | SaveResult>(url, {
-      method: 'POST', body: JSON.stringify(params), timeoutMs: 105000, signal: abort.signal,
-    })
+    const session = await openSession()
+    if (abort.signal.aborted) return
     if ('status' in session && props.draftId) {
       const result = await waitForSave('/office/edits/' + props.draftId, session)
       if (result.document_id) emit('published', result.document_id)
       return
     }
     if (!('config' in session)) throw new Error('无法恢复草稿')
-    if (abort.signal.aborted) return
     editId = session.edit_id
-    if (editId && props.draftFormat) emit('opened', editId)
+    if (editId && props.draftFormat) {
+      const format = session.config.document?.fileType
+      if (format !== 'docx' && format !== 'xlsx') throw new Error('无法识别草稿格式')
+      emit('opened', editId, format)
+    }
     timeout = window.setTimeout(() => failed('文档加载超时，请检查文档服务或下载原文件。'), 300000)
     config.value = {
       ...session.config, width: '100%', height: '100%',

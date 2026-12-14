@@ -45,6 +45,39 @@ test.describe('spreadsheet startup', () => {
   }
 })
 
+test('recover an existing Word draft stored with the Excel selection', async ({ page }) => {
+  const login = await page.request.post(origin + '/api/v1/auth/login', { data: { username, password } })
+  const identity = (await login.json()).data
+  const draft = await page.request.post(origin + '/api/v1/office/drafts', {
+    headers: { Authorization: 'Bearer ' + identity.access_token }, data: { format: 'docx' },
+  })
+  expect(draft.ok()).toBeTruthy()
+  const id = (await draft.json()).data.edit_id
+  const key = 'kbs-document-draft:' + identity.user.id
+  await page.addInitScript(({ key, id }) => {
+    if (window !== window.top || sessionStorage.getItem(key)) return
+    sessionStorage.setItem(key, JSON.stringify({
+      title: '保留草稿', format: 'xlsx', officeId: id, officeDirty: true,
+    }))
+  }, { key, id })
+  await page.goto(origin + '/create-document')
+  const selection = page.locator('.authoring-form .el-radio-button.is-active')
+  await expect(selection).toHaveText('Word', { timeout: 8000 })
+  await expect((await ready(page)).locator('#id_main_view')).toBeVisible()
+  const restored = await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)!), key)
+  expect(restored).toMatchObject({ format: 'docx', officeId: id, officeDirty: true })
+  await page.getByText('Excel 表格', { exact: true }).last().click()
+  await page.getByRole('button', { name: '继续编辑', exact: true }).click()
+  await expect(selection).toHaveText('Word')
+  await page.getByText('Excel 表格', { exact: true }).last().click()
+  const next = page.waitForResponse(r => r.url().endsWith('/office/drafts'))
+  await page.getByRole('button', { name: '切换格式', exact: true }).click()
+  expect((await next).request().postDataJSON()).toEqual({ format: 'xlsx' })
+  await expect((await ready(page)).locator('#ws-canvas-outer')).toBeVisible()
+  await expect(selection).toHaveText('Excel 表格')
+  await expect(page.getByRole('textbox', { name: '文档标题', exact: true })).toHaveValue('保留草稿')
+})
+
 for (const format of ['docx', 'xlsx', 'md'] as const) {
   test(`create, edit and download a ${format} file through the live services`, async ({ page }) => {
     page.setDefaultTimeout(25000)
@@ -66,10 +99,19 @@ for (const format of ['docx', 'xlsx', 'md'] as const) {
     if (format === 'md') {
       await page.getByRole('textbox', { name: 'Markdown 文档正文' }).fill(markdown)
     } else {
-      await page.getByText(format === 'docx' ? 'Word' : 'Excel 表格', { exact: true }).last().click()
+      const word = page.getByText('Word', { exact: true }).last()
+      const excel = page.getByText('Excel 表格', { exact: true }).last()
+      await (format === 'xlsx' ? word : excel).click()
+      await ready(page)
+      const opened = page.waitForResponse(r => r.url() === api + '/office/drafts')
+      await (format === 'xlsx' ? excel : word).click()
+      const draft = await opened
+      expect(draft.request().postDataJSON()).toEqual({ format })
+      expect((await draft.json()).data.config.document).toMatchObject({ fileType: format, title: '未命名.' + format })
       const frame = await ready(page)
       await expect(save).toBeDisabled()
       const canvas = frame.locator(format === 'docx' ? '#id_main_view' : '#ws-canvas-outer')
+      await expect(canvas).toBeVisible()
       await canvas.click({ position: format === 'docx' ? { x: 510, y: 130 } : { x: 85, y: 80 }, force: true })
       await page.keyboard.press(format === 'docx' ? 'Control+End' : 'Control+Home')
       await page.keyboard.type('ORIGINAL-OFFICE', { delay: 40 })
