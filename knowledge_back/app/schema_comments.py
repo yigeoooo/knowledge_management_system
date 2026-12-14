@@ -13,6 +13,16 @@ COMMON = {
 }
 
 SCHEMA = {
+    "document_office_edits": (
+        "Office 在线编辑会话及保存结果。",
+        {
+            "base_version_id": "打开编辑器时读取的原始文档版本，新建文档时为空。",
+            "draft": "新建文档的格式、暂存位置和保存目标。",
+            "session_id": "发起编辑的登录会话。",
+            "request_id": "当前保存请求编号，保存成功后也是新版本主键。",
+            "status": "编辑状态 OPEN、SAVING、SAVED、FAILED 或 CANCELLED。",
+        },
+    ),
     "users": (
         "平台用户：保存登录账号、密码和所属角色；不对外提供密码字段。",
         {

@@ -108,7 +108,10 @@ def list_documents(knowledge_base_id):
 @page_required("/documents")
 def document_detail(document_id):
     document = _find_document(document_id, include_archived=True)
-    return success(_document_data(document, include_versions=True))
+    return success({
+        **_document_data(document, include_versions=True),
+        "onlyoffice_enabled": current_app.config["ONLYOFFICE_ENABLED"],
+    })
 
 
 @documents.put("/documents/<uuid:document_id>")
@@ -280,9 +283,15 @@ def create_document():
         ).order_by(DocumentVersion.version_no))
         return success({"document": _document_data(existing), "version": _version_data(version)})
 
+    document, version = store_created_document(
+        document_id, uuid4(), base_id, title, format_name, content, {"draft_hash": draft_hash}
+    )
+    return success({"document": _document_data(document), "version": _version_data(version)}), 201
+
+
+def store_created_document(document_id, version_id, base_id, title, format_name, content, audit_detail):
     document = Document(id=document_id, knowledge_base_id=base_id, title=title,
                         status="active", created_by=g.user.id)
-    version_id = uuid4()
     filename = "".join("_" if char in '/\\:*?"<>|' else char for char in title)
     if filename.lower().endswith(f".{format_name}"):
         filename = filename[:-(len(format_name) + 1)]
@@ -306,7 +315,7 @@ def create_document():
         _complete_version(version)
         _record("document.create", document, {
             "version_id": str(version.id), "format": format_name,
-            "knowledge_base_id": str(base_id), "draft_hash": draft_hash,
+            "knowledge_base_id": str(base_id), **audit_detail,
         })
         db.session.commit()
     except Exception as error:
@@ -320,7 +329,7 @@ def create_document():
             raise ApiError("文档正在保存，请稍后重试", 409, 40902) from None
         raise
     _schedule_index_task()
-    return success({"document": _document_data(document), "version": _version_data(version)}), 201
+    return document, version
 
 
 @documents.get("/documents/created/<uuid:document_id>")
@@ -414,7 +423,7 @@ def _word_version(document_id, version_id):
     return version
 
 
-def _latest_word_base(document_id, version_id):
+def is_latest_version(document_id, version_id):
     latest_id = db.session.scalar(db.select(DocumentVersion.id).where(
         DocumentVersion.document_id == document_id,
     ).order_by(DocumentVersion.version_no.desc()).limit(1))
@@ -430,7 +439,7 @@ def get_word_content(document_id):
     _find_knowledge_base(document.knowledge_base_id)
     version = _word_version(document.id, request.args.get("version_id") or document.current_version_id)
     for_edit = request.args.get("for_edit") == "1"
-    if for_edit and not _latest_word_base(document.id, version.id):
+    if for_edit and not is_latest_version(document.id, version.id):
         raise ApiError("此版本已有更新，请选择最新版本后编辑。", 409, 40901)
     content = _api_storage(read_object, version.minio_object_key, bucket=version.minio_bucket,
                            max_size=_max_document_size())
@@ -466,7 +475,7 @@ def save_word_content(document_id):
                 or audit is None or audit.detail.get("draft_hash") != draft_hash):
             raise ApiError("请求编号已被使用，请重新保存", 409, 40901)
         return success({"document": _document_data(document), "version": _version_data(existing)})
-    if not _latest_word_base(document.id, base_id):
+    if not is_latest_version(document.id, base_id):
         raise ApiError("文档已产生新版本，请保留当前编辑内容，重新打开最新版本后修改", 409, 40901)
     base = _word_version(document.id, base_id)
     source = _api_storage(read_object, base.minio_object_key, bucket=base.minio_bucket,
@@ -474,13 +483,23 @@ def save_word_content(document_id):
     # Enforce the same importability check as GET, even when a caller skips it.
     word_content(source)
     content = document_bytes("docx", body["content"], source=source)
+    version = store_edited_version(document, base, version_id, content, {"draft_hash": draft_hash})
+    return success({"document": _document_data(document), "version": _version_data(version)}), 201
+
+
+def store_edited_version(document, base, version_id, content, audit_detail):
+    """Commit an edited file and its index task while holding the document row lock."""
+    path = PurePath(base.filename)
+    original = path.suffix.lower()
+    extension = {".doc": ".docx", ".xls": ".xlsx"}.get(original, original)
+    action = {".docx": "document.word.edit", ".xlsx": "document.excel.edit", ".pdf": "document.pdf.edit"}[extension]
     if len(content) > _max_document_size():
         raise ApiError("文档超过允许保存的大小", 422, 42202)
     version = DocumentVersion(
         id=version_id, document_id=document.id, version_no=_next_version(document.id),
         minio_bucket=knowledge_base_bucket(document.knowledge_base_id),
-        minio_object_key=f"knowledge-bases/{document.knowledge_base_id}/documents/{document.id}/versions/{version_id}.docx",
-        filename=base.filename, content_type=CONTENT_TYPES[".docx"], file_size=len(content),
+        minio_object_key=f"knowledge-bases/{document.knowledge_base_id}/documents/{document.id}/versions/{version_id}{extension}",
+        filename=path.stem + extension, content_type=CONTENT_TYPES[extension], file_size=len(content),
         status="PENDING_UPLOAD", created_by=g.user.id,
     )
     uploaded = False
@@ -491,8 +510,8 @@ def save_word_content(document_id):
                      length=len(content), content_type=version.content_type)
         uploaded = True
         _complete_version(version)
-        _record("document.word.edit", document, {
-            "version_id": str(version.id), "base_version_id": str(base.id), "draft_hash": draft_hash,
+        _record(action, document, {
+            "version_id": str(version.id), "base_version_id": str(base.id), **audit_detail,
         })
         db.session.commit()
     except Exception as error:
@@ -501,12 +520,12 @@ def save_word_content(document_id):
             try:
                 delete_object(object_key, bucket=bucket)
             except StorageError:
-                current_app.logger.warning("Could not clean up failed Word edit %s", version_id)
+                current_app.logger.warning("Could not clean up failed document edit %s", version_id)
         if isinstance(error, IntegrityError):
             raise ApiError("文档正在保存，请稍后重试", 409, 40902) from None
         raise
     _schedule_index_task()
-    return success({"document": _document_data(document), "version": _version_data(version)}), 201
+    return version
 
 
 def _excel_version(document_id, version_id):
@@ -572,12 +591,7 @@ def save_excel_content(document_id):
         ):
             raise ApiError("请求编号已被使用，请重新保存", 409, 40901)
         return success({"document": _document_data(document), "version": _version_data(existing)})
-    latest = db.session.scalar(
-        db.select(DocumentVersion)
-        .where(DocumentVersion.document_id == document.id)
-        .order_by(DocumentVersion.version_no.desc())
-    )
-    if latest is None or latest.id != base_id:
+    if not is_latest_version(document.id, base_id):
         raise ApiError("文档已产生新版本，请保留当前编辑内容，重新打开最新版本后修改", 409, 40901)
     base = _excel_version(document.id, base_id)
     try:
@@ -586,55 +600,7 @@ def save_excel_content(document_id):
         raise
     except (RuntimeError, ValueError, TypeError) as error:
         raise ApiError("Excel 工作簿格式不正确", 422, 42202) from error
-    if len(content) > _max_document_size():
-        raise ApiError("文档超过允许保存的大小", 422, 42202)
-    original_stem = PurePath(base.filename).stem
-    filename = f"{original_stem}.xlsx"
-    version = DocumentVersion(
-        id=version_id,
-        document_id=document.id,
-        version_no=_next_version(document.id),
-        minio_bucket=knowledge_base_bucket(document.knowledge_base_id),
-        minio_object_key=(
-            f"knowledge-bases/{document.knowledge_base_id}/documents/{document.id}/versions/{version_id}.xlsx"
-        ),
-        filename=filename,
-        content_type=CONTENT_TYPES[".xlsx"],
-        file_size=len(content),
-        status="PENDING_UPLOAD",
-        created_by=g.user.id,
-    )
-    uploaded = False
-    object_key, bucket = version.minio_object_key, version.minio_bucket
-    try:
-        db.session.add(version)
-        _api_storage(
-            put_object,
-            object_key,
-            BytesIO(content),
-            bucket=bucket,
-            length=len(content),
-            content_type=version.content_type,
-        )
-        uploaded = True
-        _complete_version(version)
-        _record(
-            "document.excel.edit",
-            document,
-            {"version_id": str(version.id), "base_version_id": str(base.id), "draft_hash": draft_hash},
-        )
-        db.session.commit()
-    except Exception as error:
-        db.session.rollback()
-        if uploaded:
-            try:
-                delete_object(object_key, bucket=bucket)
-            except StorageError:
-                current_app.logger.warning("Could not clean up failed Excel edit %s", version_id)
-        if isinstance(error, IntegrityError):
-            raise ApiError("文档正在保存，请稍后重试", 409, 40902) from None
-        raise
-    _schedule_index_task()
+    version = store_edited_version(document, base, version_id, content, {"draft_hash": draft_hash})
     return success({"document": _document_data(document), "version": _version_data(version)}), 201
 
 

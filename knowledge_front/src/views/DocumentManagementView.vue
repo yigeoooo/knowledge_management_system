@@ -11,6 +11,7 @@ import {
 import { onBeforeRouteLeave, useRoute } from "vue-router";
 import type { JSONContent } from "@tiptap/core";
 const WordEditor = defineAsyncComponent(() => import("../components/WordEditor.vue"));
+const OfficeDocument = defineAsyncComponent(() => import("../components/OfficeDocument.vue"));
 const ExcelEditor = defineAsyncComponent(() => import("../components/ExcelEditor.vue"));
 import type { ExcelWorkbook } from "../components/ExcelEditor.vue";
 import { ElMessage, ElMessageBox } from "element-plus";
@@ -29,6 +30,7 @@ import { api, ApiError, uploadFile } from "../lib/session";
 import { createUuid } from "../lib/uuid";
 import { queryParams } from "../lib/query";
 import WordContent from "../components/WordContent.vue";
+import WordPreview from "../components/WordPreview.vue";
 import { renderMarkdown } from "../lib/markdown";
 
 const route = useRoute();
@@ -63,6 +65,7 @@ interface DocumentRow {
 }
 interface DocumentDetail extends DocumentRow {
   versions: Version[];
+  onlyoffice_enabled?: boolean;
 }
 interface Task {
   id: string;
@@ -128,10 +131,27 @@ const wordReady = ref(false);
 const excelReady = ref(false);
 let saveAttempt: { payload: string; id: string } | null = null;
 const isWord = computed(() => extension(selectedVersion.value?.filename || "") === ".docx");
+const officeExtensions = [".doc", ".docx", ".xls", ".xlsx", ".pdf"];
+const selectedExtension = computed(() => extension(selectedVersion.value?.filename || ""));
+const useOffice = computed(() => detail.value?.onlyoffice_enabled === true && officeExtensions.includes(selectedExtension.value));
+const convertedFormat = computed(() => selectedExtension.value === ".doc" ? "DOCX" : selectedExtension.value === ".xls" ? "XLSX" : "");
+const office = ref<{ save(): Promise<string>; cancel(): Promise<void> } | null>(null);
+const officeDirty = ref(false);
+const officeReady = ref(false);
+const fullPreview = ref(false);
+const quickWord = computed(() =>
+  useOffice.value && [".doc", ".docx"].includes(selectedExtension.value)
+  && navigator.pdfViewerEnabled !== false && !fullPreview.value
+);
+const showWordPreview = computed(() => quickWord.value && (!editing.value || !officeReady.value));
+function onOfficeReady(ready: boolean) {
+  officeReady.value = ready;
+  if (!ready) fullPreview.value = true;
+}
 const isExcel = computed(() =>
   [".xls", ".xlsx"].includes(extension(selectedVersion.value?.filename || ""))
 );
-const canEdit = computed(() => isText.value || isWord.value || isExcel.value);
+const canEdit = computed(() => useOffice.value || isText.value || isWord.value || isExcel.value);
 function excelEditSignature(workbook: ExcelWorkbook) {
   // Formula results are derived data. Recalculation after loading a workbook
   // must not mark an otherwise untouched document as edited.
@@ -142,11 +162,13 @@ function excelEditSignature(workbook: ExcelWorkbook) {
 const dirty = computed(
   () =>
     editing.value &&
-    (isWord.value
-      ? JSON.stringify(wordContent.value) !== editBaseline.value
-      : isExcel.value
-        ? excelEditSignature(excelLatest.value) !== editBaseline.value
-        : editorText.value !== previewText.value)
+    (useOffice.value
+      ? officeDirty.value
+      : isWord.value
+        ? JSON.stringify(wordContent.value) !== editBaseline.value
+        : isExcel.value
+          ? excelEditSignature(excelLatest.value) !== editBaseline.value
+          : editorText.value !== previewText.value)
 );
 function updateWord(content: JSONContent) {
   wordContent.value = content;
@@ -176,6 +198,16 @@ async function discardEdits() {
     } catch {
       return false;
     }
+  }
+  if (editing.value && useOffice.value) {
+    try {
+      await office.value?.cancel();
+    } catch (e) {
+      detailError.value = (e as Error).message;
+      return false;
+    }
+    officeDirty.value = false;
+    detailError.value = "";
   }
   editing.value = false;
   return true;
@@ -403,14 +435,21 @@ async function putToMinio(ticket: UploadTicket, file: Blob) {
 }
 
 async function completeUpload(ticket: UploadTicket, file: File) {
+  const uploadThroughApi = () => uploadFile(
+    `/documents/versions/${ticket.version.id}/upload`,
+    file,
+    file.type || ticket.required_headers["Content-Type"]
+  );
+  // A server-local MinIO address would send the file to the browser's own machine.
+  const target = new URL(ticket.upload_url, window.location.origin);
+  if (target.origin !== window.location.origin && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname)) {
+    await uploadThroughApi();
+    return;
+  }
   try {
     await putToMinio(ticket, file);
   } catch {
-    await uploadFile(
-      `/documents/versions/${ticket.version.id}/upload`,
-      file,
-      file.type || ticket.required_headers["Content-Type"]
-    );
+    await uploadThroughApi();
     return;
   }
   await api(`/documents/complete`, {
@@ -447,7 +486,7 @@ async function upload() {
   }
 }
 
-async function openDocument(row: DocumentRow, startEditing = false) {
+async function openDocument(row: DocumentRow, startEditing = false, savedVersionId?: string) {
   const request = ++detailRequest;
   ++contentRequest;
   detailOpen.value = true;
@@ -460,7 +499,10 @@ async function openDocument(row: DocumentRow, startEditing = false) {
     const opened = await api<DocumentDetail>(`/documents/${row.id}`);
     if (request !== detailRequest) return;
     detail.value = opened;
-    selectedVersionId.value = detail.value.current_version_id || detail.value.versions[0]?.id || "";
+    const latest = opened.versions[0];
+    const latestOffice = opened.onlyoffice_enabled && latest && officeExtensions.includes(extension(latest.filename))
+      && !["PENDING_UPLOAD", "ARCHIVED"].includes(latest.status);
+    selectedVersionId.value = savedVersionId || (latestOffice ? latest.id : opened.current_version_id || latest?.id || "");
     if (startEditing && !canEdit.value && selectedVersion.value) {
       const format = extension(selectedVersion.value.filename).slice(1).toUpperCase();
       ElMessage.info(`${format} 文件暂不支持在线编辑，可下载修改后上传新版本。`);
@@ -500,6 +542,9 @@ async function loadVersionContent() {
       if (request !== contentRequest) return;
       previewText.value = res.content;
       editorText.value = res.content;
+    } else if (useOffice.value) {
+      officeReady.value = false;
+      fullPreview.value = false;
     } else if (extension(version.filename) === ".docx") {
       const res = await api<{ content: string; html?: string }>(
         `/documents/${document.id}/text-preview?version_id=${version.id}`
@@ -586,7 +631,10 @@ async function beginEdit() {
   try {
     editBaseId.value = selectedVersion.value.id;
     saveAttempt = null;
-    if (isWord.value) {
+    if (useOffice.value) {
+      officeDirty.value = false;
+      officeReady.value = false;
+    } else if (isWord.value) {
       const result = await api<{ content: JSONContent; warnings?: string[] }>(
         `/documents/${detail.value.id}/word-content?version_id=${editBaseId.value}&for_edit=1`,
         { timeoutMs: 120000 }
@@ -629,7 +677,11 @@ async function saveEdit(): Promise<boolean> {
   detailError.value = "";
   try {
     let versionId: string;
-    if (isWord.value) {
+    if (useOffice.value) {
+      if (!office.value) throw new Error("正在打开文档");
+      versionId = await office.value.save();
+      officeDirty.value = false;
+    } else if (isWord.value) {
       const body = { base_version_id: editBaseId.value, content: wordContent.value };
       const payload = JSON.stringify(body);
       if (!saveAttempt || saveAttempt.payload !== payload)
@@ -678,11 +730,7 @@ async function saveEdit(): Promise<boolean> {
     }
     ElMessage.success("新版本已提交，等待索引完成");
     editing.value = false;
-    await openDocument(detail.value, false);
-    if (detail.value?.versions.some((v) => v.id === versionId)) {
-      selectedVersionId.value = versionId;
-      await loadVersionContent();
-    }
+    await openDocument(detail.value, false, versionId);
     await loadDocuments();
     startIndexPolling();
     return true;
@@ -720,11 +768,7 @@ async function replaceVersion() {
     await completeUpload(ticket, file);
     replaceOpen.value = false;
     ElMessage.success("新版本已提交，等待索引完成");
-    await openDocument(detail.value, false);
-    if (detail.value?.versions.some((v) => v.id === ticket.version.id)) {
-      selectedVersionId.value = ticket.version.id;
-      await loadVersionContent();
-    }
+    await openDocument(detail.value, false, ticket.version.id);
     await loadDocuments();
     startIndexPolling();
   } catch (e) {
@@ -801,7 +845,7 @@ onBeforeUnmount(stopIndexPolling);
 
   <el-alert
     class="phase-notice"
-    title="支持 Markdown、TXT、DOCX 和 Excel 在线编辑，保存后生成新版本；其他文件可预览、下载并上传新版本。"
+    title="在线编辑保存后生成新版本，原文件保留在版本历史中。"
     type="info"
     :closable="false"
     show-icon
@@ -1148,6 +1192,18 @@ onBeforeUnmount(stopIndexPolling);
           </p>
         </div>
         <div class="document-actions">
+          <template v-if="useOffice && editing">
+            <span v-if="convertedFormat" class="office-status">新版本格式为 {{ convertedFormat }}</span>
+            <span class="office-status" aria-live="polite">
+              {{ editorBusy ? "正在保存" : showWordPreview ? "只读预览 · 编辑器加载中…" : !officeReady ? "正在加载编辑器…" : officeDirty ? "修改尚未保存为新版本" : "编辑中" }}
+            </span>
+            <el-button v-if="showWordPreview" :icon="View" @click="fullPreview = true">查看加载进度</el-button>
+            <el-button :disabled="editorBusy" @click="discardEdits">取消编辑</el-button>
+            <el-button type="primary" :loading="editorBusy" :disabled="!officeReady" @click="saveEdit">
+              保存为新版本
+            </el-button>
+          </template>
+          <template v-else>
           <el-select
             v-model="selectedVersionId"
             :disabled="editing || editorBusy || contentBusy"
@@ -1175,16 +1231,18 @@ onBeforeUnmount(stopIndexPolling);
           >
             下载
           </el-button>
+          <el-button v-if="quickWord" :icon="View" @click="fullPreview = true">完整预览</el-button>
           <el-button
             v-if="canEdit && !editing && detail.status === 'active'"
             :loading="editorBusy"
-            :disabled="contentBusy"
+            :disabled="contentBusy || (useOffice && selectedVersionId !== detail.versions[0]?.id)"
             type="primary"
             :icon="Edit"
             @click="beginEdit"
           >
             在线编辑
           </el-button>
+          </template>
         </div>
       </div>
 
@@ -1194,8 +1252,31 @@ onBeforeUnmount(stopIndexPolling);
         class="document-content"
       >
         <template v-if="!contentBusy">
+          <div v-if="useOffice" class="office-stack">
+            <OfficeDocument
+              v-if="editing || !quickWord"
+              ref="office"
+              :key="selectedVersionId + (editing ? '-edit' : '-view')"
+              :class="{ 'office-loading-behind': showWordPreview }"
+              :inert="showWordPreview"
+              :document-id="detail.id"
+              :filename="selectedVersion?.filename || detail.title"
+              :version-id="selectedVersionId"
+              :editing="editing"
+              :busy="editing && editorBusy"
+              @changed="officeDirty = true"
+              @ready="onOfficeReady"
+            />
+            <WordPreview
+              v-if="showWordPreview"
+              :key="selectedVersionId"
+              :document-id="detail.id"
+              :version-id="selectedVersionId"
+              @unavailable="fullPreview = true"
+            />
+          </div>
           <section
-            v-if="editing && isWord"
+            v-else-if="editing && isWord"
             class="word-edit-panel"
           >
             <p>编辑 DOCX 正文，保存为新版本。原版本可在版本历史中下载。</p>
@@ -1356,7 +1437,7 @@ onBeforeUnmount(stopIndexPolling);
       </el-table>
     </div>
     <template #footer>
-      <div v-if="editing">
+      <div v-if="editing && !useOffice">
         <el-button
           :disabled="editorBusy"
           @click="discardEdits"
@@ -1415,6 +1496,17 @@ onBeforeUnmount(stopIndexPolling);
 .document-actions .el-select {
   width: 320px;
 }
+.office-status {
+  font-size: 13px;
+  color: var(--el-text-color-secondary);
+}
+.office-stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.office-stack > * { grid-area: 1 / 1; min-width: 0; }
+/* The canvas must keep its final size while the read-only preview is visible. */
+.office-loading-behind { opacity: 0; pointer-events: none; }
 .document-preview {
   min-height: 320px;
   padding: 24px;

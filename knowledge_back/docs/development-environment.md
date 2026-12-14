@@ -149,7 +149,7 @@ PostgreSQL、MinIO 和 Worker 只绑定内网或 Docker 网络。公网只暴露
 
 ### 3.2 服务器配置
 
-1. 复制 `.env.server.example` 到服务器的私密配置位置。
+1. 新安装在 `knowledge_back` 内运行 `uv run --locked python scripts/init_env.py server`，从 `.env.server.example` 生成私有 `.env.local` 和独立密钥。已有环境先备份配置并沿用原密钥。文档服务部署见 [安装说明](../../install.md#41-部署-onlyoffice-docs)。
 2. 将 `LOCAL_DOCUMENT_DIR` 改为服务器实际的挂载目录，例如 `/srv/knowledge-management/documents`。
 3. 使用强随机 PostgreSQL、MinIO 和 JWT 密钥。
 4. `DEEPSEEK_API_KEY` 只注入 Flask 和 Worker 容器。

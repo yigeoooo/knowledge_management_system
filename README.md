@@ -10,7 +10,7 @@ Vue 3 + Element Plus 前端和 Flask 后端组成的知识库管理系统，支�
 
 ## 安装依赖和初始化
 
-首次使用请按 [install.md](./install.md) 完成 PostgreSQL、pgvector、MinIO、后端环境变量和项目依赖配置。
+首次使用请按 [install.md](./install.md) 完成 PostgreSQL、pgvector、MinIO、后端环境变量和项目依赖配置。新克隆的仓库可用[初始化命令](./install.md#1-写入后端配置)从模板生成本机密钥，无需复制其他机器的 `.runtime` 或 `.env.local`。自托管文档服务见 [部署 ONLYOFFICE Docs](./install.md#41-部署-onlyoffice-docs)。
 
 ## 启动后端
 
@@ -44,6 +44,10 @@ npm run dev -- --host 0.0.0.0
 前端通过 Vite 将 `/api` 请求代理到本地 Flask 服务，因此前后端都按上面的默认端口启动即可。
 
 RAG v2 使用 LangChain 文档与检索接口、结构化模型输出和 LangGraph 多阶段流程。问答日志可逐轮查看 LangSmith 处理流程，采用居中详情弹窗，支持本地诊断回退。配置、记忆边界、索引升级和评测命令见 [RAG 架构与运行](knowledge_back/docs/rag-architecture.md)。
+
+## 在线编辑文档
+
+Word、Excel 和 PDF 可接入自托管 ONLYOFFICE Docs。新建、预览和编辑所需的服务、数据库升级、回调权限及回滚步骤见 [文档编辑服务部署与验证](knowledge_back/docs/onlyoffice.md)。Markdown 和 TXT 沿用源码编辑器。
 
 ## 启动手机端
 

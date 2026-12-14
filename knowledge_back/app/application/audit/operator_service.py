@@ -13,6 +13,7 @@ CHANGE_ACTIONS = {
         "document.upload.complete",
         "document.word.edit",
         "document.excel.edit",
+        "document.pdf.edit",
         "document.archive",
     ),
 }

@@ -12,7 +12,7 @@ from ..schema_comments import describe_schema
 from .audit import AuditLog
 from .base import Record, now
 from .conversation import QAConversation
-from .document import Document, DocumentChunk, DocumentVersion, IndexTask
+from .document import Document, DocumentChunk, DocumentVersion, IndexTask, OfficeEdit
 from .experiments import (
     EvaluationDataset,
     EvaluationExample,
@@ -37,6 +37,7 @@ __all__ = [
     "EvaluationRun",
     "IndexTask",
     "KnowledgeBase",
+    "OfficeEdit",
     "Page",
     "PromptTemplate",
     "PromptVersion",

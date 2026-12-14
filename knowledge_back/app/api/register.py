@@ -5,6 +5,7 @@ from flask import Flask
 from .auth.controller import auth
 from .conversations.controller import conversations
 from .documents.controller import documents
+from .documents.office import office
 from .evaluations.controller import experiments
 from .prompts.controller import prompts
 from .qa.controller import qa
@@ -18,7 +19,7 @@ from .workspace.controller import workspace
 def register_blueprints(app: Flask) -> None:
     """Attach the public route modules in one explicit place."""
 
-    for blueprint in (auth, conversations, documents, qa, roles, retrieval, robots, workspace, users, prompts, experiments):
+    for blueprint in (auth, conversations, documents, office, qa, roles, retrieval, robots, workspace, users, prompts, experiments):
         app.register_blueprint(blueprint)
 
 

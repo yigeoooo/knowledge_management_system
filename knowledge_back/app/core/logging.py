@@ -160,7 +160,9 @@ def configure_logging(app):
         _scrub(dict(request.headers))
         payload = None
         try:
-            if request.mimetype == "multipart/form-data":
+            if request.endpoint == "office.callback":
+                payload = "[office callback omitted]"
+            elif request.mimetype == "multipart/form-data":
                 payload = "[multipart: file metadata logged after parsing]"
             elif request.content_length and request.content_length > limit:
                 payload = f"[body omitted: {request.content_length} bytes, limit={limit}]"

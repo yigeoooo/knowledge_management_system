@@ -39,6 +39,16 @@ class DocumentVersion(Record, db.Model):
     __table_args__ = (db.UniqueConstraint("document_id", "version_no"),)
 
 
+class OfficeEdit(Record, db.Model):
+    __tablename__ = "document_office_edits"
+    base_version_id = db.Column(db.Uuid, db.ForeignKey("document_versions.id"))
+    draft = db.Column(db.JSON(none_as_null=True))
+    session_id = db.Column(db.Uuid, db.ForeignKey("user_sessions.id"), nullable=False)
+    request_id = db.Column(db.Uuid, unique=True)
+    status = db.Column(db.String(16), nullable=False, default="OPEN")
+    error_message = db.Column(db.Text)
+
+
 class DocumentChunk(Record, db.Model):
     __tablename__ = "document_chunks"
     document_version_id = db.Column(db.Uuid, db.ForeignKey("document_versions.id"), nullable=False)
@@ -63,4 +73,4 @@ class IndexTask(Record, db.Model):
     finished_at = db.Column(db.DateTime(timezone=True))
 
 
-__all__ = ["Document", "DocumentChunk", "DocumentVersion", "IndexTask"]
+__all__ = ["Document", "DocumentChunk", "DocumentVersion", "IndexTask", "OfficeEdit"]

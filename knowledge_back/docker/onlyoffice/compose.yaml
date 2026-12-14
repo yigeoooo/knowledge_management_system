@@ -1,0 +1,39 @@
+name: kbs-office
+services:
+  docs:
+    image: ${ONLYOFFICE_IMAGE:-docker.io/onlyoffice/documentserver@sha256:bff1a9fd46f2b79ada776fd0447c3fccf66cbf44c1996ec9316efa8ac4ee3fd5}
+    container_name: kbs-onlyoffice
+    restart: unless-stopped
+    mem_limit: 1900m
+    cpus: 1.5
+    shm_size: 256m
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?configure ONLYOFFICE_JWT_SECRET}
+      JWT_HEADER: Authorization
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "false"
+      GENERATE_FONTS: "true"
+      ERL_FLAGS: "+S 2:2"
+    volumes:
+      - ${ONLYOFFICE_FONT_DIR:-/usr/share/fonts/opentype/noto}:/var/www/onlyoffice/Data/custom-fonts/noto:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost/healthcheck | grep -q true"]
+      interval: 30s
+      timeout: 8s
+      retries: 4
+      start_period: 90s
+    logging:
+      options:
+        max-size: 20m
+        max-file: "3"
+    networks:
+      office:
+        ipv4_address: 172.30.33.2
+networks:
+  office:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.33.0/28
+          gateway: 172.30.33.1

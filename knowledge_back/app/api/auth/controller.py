@@ -53,7 +53,10 @@ def issue_response(user, session, refresh_token):
         current_app.config["JWT_SECRET_KEY"],
         algorithm="HS256",
     )
-    response = success({**identity(user), "access_token": token, "expires_in": seconds})
+    response = success({
+        **identity(user), "access_token": token, "expires_in": seconds,
+        "onlyoffice_enabled": current_app.config["ONLYOFFICE_ENABLED"],
+    })
     response.set_cookie(
         COOKIE_NAME,
         refresh_token,

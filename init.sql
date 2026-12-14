@@ -1027,6 +1027,29 @@ INSERT INTO prompt_versions (id,prompt_key,version,content,note,created_at,updat
 只输出JSON {"checks":[{"id":"1","supported":true}]}，每个候选必须评审一次，id与输入一致，不新增编号。','新版七用途初始v1',now(),now());
 UPDATE alembic_version SET version_num='b94c0d523e18' WHERE version_num='a83b9c412d07';
 
+CREATE TABLE document_office_edits (
+    id UUID PRIMARY KEY,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    base_version_id UUID REFERENCES document_versions(id),
+    draft JSON,
+    session_id UUID NOT NULL REFERENCES user_sessions(id),
+    request_id UUID UNIQUE,
+    status VARCHAR(16) NOT NULL,
+    error_message TEXT
+);
+COMMENT ON TABLE document_office_edits IS 'Office 在线编辑会话及保存结果。';
+COMMENT ON COLUMN document_office_edits.id IS '编辑器唯一会话编号。';
+COMMENT ON COLUMN document_office_edits.created_at IS '创建时间，使用 UTC。';
+COMMENT ON COLUMN document_office_edits.updated_at IS '最近更新时间，使用 UTC。';
+COMMENT ON COLUMN document_office_edits.base_version_id IS '打开编辑器时读取的原始文档版本，新建文档时为空。';
+COMMENT ON COLUMN document_office_edits.draft IS '新建文档的格式、暂存位置和保存目标。';
+COMMENT ON COLUMN document_office_edits.session_id IS '发起编辑的登录会话。';
+COMMENT ON COLUMN document_office_edits.request_id IS '当前保存请求编号，保存成功后也是新版本主键。';
+COMMENT ON COLUMN document_office_edits.status IS '编辑状态 OPEN、SAVING、SAVED、FAILED 或 CANCELLED。';
+COMMENT ON COLUMN document_office_edits.error_message IS '可显示给用户的失败原因。';
+UPDATE alembic_version SET version_num='c05d1e634f29' WHERE version_num='b94c0d523e18';
+
 -- 初始角色
 INSERT INTO roles (id, code, name, description, is_system, status, created_at, updated_at) VALUES
 (gen_random_uuid(), 'user', '普通用户', '访问知识问答与个人信息', true, 'active', now(), now()),

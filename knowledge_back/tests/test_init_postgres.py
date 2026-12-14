@@ -30,8 +30,9 @@ def test_init_sql_is_current_and_followup_upgrade_is_safe():
             with db.engine.connect() as connection:
                 connection.exec_driver_sql(sql)
                 connection.commit()
-            assert db.session.scalar(text('SELECT version_num FROM alembic_version')) == 'b94c0d523e18'
+            assert db.session.scalar(text('SELECT version_num FROM alembic_version')) == 'c05d1e634f29'
             inspector = inspect(db.engine)
+            assert inspector.has_table('document_office_edits', schema=schema)
             assert any(c['column_names'] == ['knowledge_base_id'] for c in inspector.get_unique_constraints('evaluation_datasets', schema=schema))
             for table, expected in {'qa_logs': {'execution_trace': 'JSON'},
                                     'document_versions': {'index_profile': 'JSON', 'index_config_hash': 'VARCHAR(64)'}}.items():
@@ -44,10 +45,11 @@ def test_init_sql_is_current_and_followup_upgrade_is_safe():
         result = app.test_cli_runner().invoke(args=['db', 'upgrade'])
         assert result.exit_code == 0, result.output
         with app.app_context():
-            assert db.session.scalar(text('SELECT version_num FROM alembic_version')) == 'b94c0d523e18'
+            assert db.session.scalar(text('SELECT version_num FROM alembic_version')) == 'c05d1e634f29'
         # Rewind only the disposable schema past the irreversible seed reset.
         # The added column must also be removed before its upgrade runs again.
         with app.app_context():
+            db.session.execute(text('DROP TABLE document_office_edits'))
             db.session.execute(text('ALTER TABLE robots DROP COLUMN default_location_name'))
             db.session.execute(text("UPDATE alembic_version SET version_num='a83b9c412d07'"))
             db.session.commit()

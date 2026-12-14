@@ -13,6 +13,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def configuration(overrides):
     load_dotenv(ROOT / ".env.local")
+    if not overrides.get("TESTING"):
+        load_dotenv(ROOT / ".runtime" / "onlyoffice.env")
+    # Tests opt in with explicit overrides, even when the developer has Docs enabled.
+    office_env = {} if overrides.get("TESTING") else os.environ
     production = os.getenv("APP_ENV", "local") != "local"
     secret = overrides.get("JWT_SECRET_KEY") or os.getenv("JWT_SECRET_KEY")
     if not secret:
@@ -63,6 +67,10 @@ def configuration(overrides):
         "MINIO_URL_SECONDS": int(os.getenv("MINIO_URL_SECONDS", "600")),
         "MAX_DOCUMENT_SIZE": max_document_size,
         "DOCUMENT_UPLOAD_SECONDS": int(os.getenv("DOCUMENT_UPLOAD_SECONDS", "900")),
+        "ONLYOFFICE_ENABLED": office_env.get("ONLYOFFICE_ENABLED", "false").lower() in {"1", "true", "yes"},
+        "ONLYOFFICE_INTERNAL_URL": office_env.get("ONLYOFFICE_INTERNAL_URL", "http://127.0.0.1:8088").rstrip("/"),
+        "ONLYOFFICE_API_URL": office_env.get("ONLYOFFICE_API_URL", "").rstrip("/"),
+        "ONLYOFFICE_JWT_SECRET": office_env.get("ONLYOFFICE_JWT_SECRET", ""),
         "DEEPSEEK_BASE_URL": os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),
         "DEEPSEEK_API_KEY": os.getenv("DEEPSEEK_API_KEY", ""),
         "DEEPSEEK_CHAT_MODEL": os.getenv("DEEPSEEK_CHAT_MODEL", "deepseek-chat"),

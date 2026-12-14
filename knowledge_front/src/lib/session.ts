@@ -7,8 +7,8 @@ export interface Page {
 export interface User {
   id: string; username: string; display_name: string; role: string; role_name: string
 }
-interface Identity { user: User; pages: Page[]; access_token: string }
-export const session = reactive({ user: null as User | null, pages: [] as Page[], ready: false })
+interface Identity { user: User; pages: Page[]; access_token: string; onlyoffice_enabled?: boolean }
+export const session = reactive({ user: null as User | null, pages: [] as Page[], ready: false, onlyoffice: false })
 let accessToken = ''
 let refreshing: Promise<void> | null = null
 const base = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
@@ -69,12 +69,14 @@ async function request<T>(path: string, options: ApiRequestOptions = {}): Promis
 }
 function accept(data: Identity) {
   accessToken = data.access_token
+  session.onlyoffice = data.onlyoffice_enabled === true
   session.user = data.user
   session.pages = data.pages.filter(includePage)
   session.ready = true
 }
 export function clearSession() {
   accessToken = ''
+  session.onlyoffice = false
   session.user = null
   session.pages = []
   session.ready = true
